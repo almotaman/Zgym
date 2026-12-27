@@ -4,7 +4,6 @@ import React, { useEffect, useState } from "react";
 import {
   Camera,
   ChefHat,
-  Database,
   Dumbbell,
   Gavel,
   ShieldCheck,
@@ -12,7 +11,6 @@ import {
   Users,
 } from "lucide-react";
 import FamilyReviewTab from "@/components/FamilyReviewTab";
-import FoodDatabaseTab from "@/components/FoodDatabaseTab";
 import GymPunishmentsTab from "@/components/GymPunishmentsTab";
 import MealPlannerTab from "@/components/MealPlannerTab";
 import SnapMealTab from "@/components/SnapMealTab";
@@ -27,7 +25,6 @@ import {
 } from "@/lib/store";
 import { isSupabaseConfigured } from "@/lib/supabase";
 import {
-  FoodItem,
   GymExercise,
   GymSession,
   MealSlot,
@@ -36,7 +33,7 @@ import {
   Punishment,
 } from "@/types/zgym";
 
-type TabId = "planner" | "snap" | "review" | "gym" | "database";
+type TabId = "planner" | "snap" | "review" | "gym";
 
 export default function HomePage() {
   const [state, setState] = useState<ZgymState>(() => createInitialState());
@@ -49,28 +46,36 @@ export default function HomePage() {
 
   useEffect(() => {
     let active = true;
+    const syncRemote = (familyCode: string) => {
+      if (!isSupabaseConfigured) return;
+      fetchSubmissionsFromSupabase(familyCode).then((remote) => {
+        if (active && remote && remote.length > 0) {
+          setState((prev) => {
+            const next = { ...prev, submissions: remote };
+            saveLocalState(next);
+            return next;
+          });
+        }
+      });
+    };
+
     Promise.resolve().then(() => {
       if (!active) return;
       const local = loadLocalState();
       setState(local);
       setHydrated(true);
-
-      if (isSupabaseConfigured) {
-        fetchSubmissionsFromSupabase(local.profile.familyCode).then((remote) => {
-          if (active && remote && remote.length > 0) {
-            setState((prev) => {
-              const next = { ...prev, submissions: remote };
-              saveLocalState(next);
-              return next;
-            });
-          }
-        });
-      }
+      syncRemote(local.profile.familyCode);
     });
+
+    const interval = isSupabaseConfigured
+      ? setInterval(() => syncRemote(state.profile.familyCode), 15000)
+      : null;
+
     return () => {
       active = false;
+      if (interval) clearInterval(interval);
     };
-  }, []);
+  }, [state.profile.familyCode]);
 
   const updateState = (updater: (prev: ZgymState) => ZgymState) => {
     setState((prev) => {
@@ -123,14 +128,6 @@ export default function HomePage() {
         prev.availableFoodIds,
         prev.customFoods
       ),
-    }));
-  };
-
-  const handleAddCustomFood = (food: FoodItem) => {
-    updateState((prev) => ({
-      ...prev,
-      customFoods: [...prev.customFoods, food],
-      availableFoodIds: [...prev.availableFoodIds, food.id],
     }));
   };
 
@@ -316,18 +313,16 @@ export default function HomePage() {
     durationMinutes: number;
     caloriesBurned: number;
     exercises: GymExercise[];
-    photoDataUrl?: string;
   }) => {
     const newSession: GymSession = {
       id: `gym-${Date.now()}`,
       familyCode: state.profile.familyCode,
-      authorName: state.profile.userName,
+      authorName: activeMember,
       title: payload.title,
       workoutType: payload.workoutType,
       durationMinutes: payload.durationMinutes,
       caloriesBurned: payload.caloriesBurned,
       exercises: payload.exercises,
-      photoDataUrl: payload.photoDataUrl,
       status: "approved",
       createdAt: new Date().toISOString(),
     };
@@ -341,6 +336,10 @@ export default function HomePage() {
     }));
   };
 
+  const peerList = state.profile.peers || ["You", "Brother"];
+  const otherPeer =
+    peerList.find((p) => p !== activeMember) || state.profile.brotherName;
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -349,110 +348,45 @@ export default function HomePage() {
             <div className="brand-mark">Zg</div>
             <div>
               <div className="brand-name">Zgym</div>
-              <div className="brand-sub">
-                Family Peer-Review Calorie &amp; Gym Tracker
+              <div className="brand-sub mono">
+                {hydrated ? state.profile.dailyTargetCalories : 2100} kcal •{" "}
+                {hydrated ? state.profile.streakDays : 4} streak
               </div>
             </div>
           </div>
 
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 12,
-              flexWrap: "wrap",
-            }}
-          >
-            <span
-              className="mono"
-              style={{
-                fontSize: 12,
-                color: isSupabaseConfigured
-                  ? "var(--accent-emerald)"
-                  : "var(--text-muted)",
-              }}
-            >
-              {isSupabaseConfigured ? "Supabase Live" : "Local Demo Mode"}
-            </span>
-
-            <div className="role-switcher" aria-label="Switch active peer">
-              {(state.profile.peers || ["You", "Brother"]).map((peer, idx) => (
-                <button
-                  key={peer}
-                  type="button"
-                  className={`role-btn ${activeMember === peer ? "active" : ""}`}
-                  onClick={() => setActiveMember(peer)}
-                >
-                  {idx === 0 ? <UserCheck size={14} /> : <Users size={14} />}
-                  {peer}
-                </button>
-              ))}
-            </div>
+          <div className="role-switcher" aria-label="Switch active peer">
+            {peerList.map((peer, idx) => (
+              <button
+                key={peer}
+                type="button"
+                className={`role-btn ${activeMember === peer ? "active" : ""}`}
+                onClick={() => setActiveMember(peer)}
+              >
+                {idx === 0 ? <UserCheck size={14} /> : <Users size={14} />}
+                {peer}
+              </button>
+            ))}
           </div>
         </div>
-
-        <nav className="nav-tabs" aria-label="Main sections">
-          <button
-            type="button"
-            className={`nav-tab ${activeTab === "planner" ? "active" : ""}`}
-            onClick={() => setActiveTab("planner")}
-          >
-            <ChefHat size={16} /> Meal Planner
-          </button>
-
-          <button
-            type="button"
-            className={`nav-tab ${activeTab === "snap" ? "active" : ""}`}
-            onClick={() => setActiveTab("snap")}
-          >
-            <Camera size={16} /> Snap Meal
-          </button>
-
-          <button
-            type="button"
-            className={`nav-tab ${activeTab === "review" ? "active" : ""}`}
-            onClick={() => setActiveTab("review")}
-          >
-            <ShieldCheck size={16} /> Family Reviews
-            {pendingReviewsCount > 0 && (
-              <span className="badge-count amber">{pendingReviewsCount}</span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            className={`nav-tab ${activeTab === "gym" ? "active" : ""}`}
-            onClick={() => setActiveTab("gym")}
-          >
-            <Dumbbell size={16} /> Gym &amp; Punishments
-            {activePunishmentsCount > 0 && (
-              <span className="badge-count danger">
-                {activePunishmentsCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            className={`nav-tab ${activeTab === "database" ? "active" : ""}`}
-            onClick={() => setActiveTab("database")}
-          >
-            <Database size={16} /> Calorie Database
-          </button>
-        </nav>
       </header>
 
       <main className="main-container">
+        {!isSupabaseConfigured && (
+          <div className="alert-banner alert-warn">
+            <span>
+              <strong>Local Mode:</strong> Data saves on this phone only. Add
+              Supabase keys in Cloudflare to sync across phones.
+            </span>
+          </div>
+        )}
+
         {activePunishmentsCount > 0 && activeTab !== "gym" && (
           <div className="alert-banner alert-danger">
-            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-              <Gavel size={18} />
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <Gavel size={16} />
               <span>
-                <strong>
-                  {activePunishmentsCount} Active Gym Tax Punishment
-                  {activePunishmentsCount > 1 ? "s" : ""}!
-                </strong>{" "}
-                Upload your exercise proof photo to clear your debt.
+                <strong>{activePunishmentsCount} Gym Tax Active</strong>
               </span>
             </div>
             <button
@@ -460,47 +394,10 @@ export default function HomePage() {
               className="btn btn-danger btn-sm"
               onClick={() => setActiveTab("gym")}
             >
-              Clear Punishment
+              Clear Now
             </button>
           </div>
         )}
-
-        <section className="stats-strip" aria-label="Daily summary">
-          <div className="stat-card">
-            <div className="stat-label">Daily Calorie Budget</div>
-            <div className="stat-value mono">
-              {hydrated ? state.profile.dailyTargetCalories : 2100} kcal
-            </div>
-            <div className="stat-sub">
-              -{state.profile.deficitCalories} kcal deficit from{" "}
-              {state.profile.maintenanceCalories}
-            </div>
-          </div>
-
-          <div className="stat-card">
-            <div className="stat-label">Approved Streak</div>
-            <div className="stat-value mono">
-              {hydrated ? state.profile.streakDays : 4} meals
-            </div>
-            <div className="stat-sub">Resets if caught cheating</div>
-          </div>
-
-          <div className="stat-card">
-            <div className="stat-label">Discipline Score</div>
-            <div className="stat-value mono">
-              {hydrated ? state.profile.disciplinePoints : 80} pts
-            </div>
-            <div className="stat-sub">+10 approved • +15 debt cleared</div>
-          </div>
-
-          <div className="stat-card">
-            <div className="stat-label">Pending / Punished</div>
-            <div className="stat-value mono">
-              {pendingReviewsCount} / {activePunishmentsCount}
-            </div>
-            <div className="stat-sub">Awaiting {state.profile.brotherName}</div>
-          </div>
-        </section>
 
         {activeTab === "planner" && (
           <MealPlannerTab
@@ -511,7 +408,6 @@ export default function HomePage() {
             onUpdateDeficit={handleUpdateDeficit}
             onToggleIngredient={handleToggleIngredient}
             onGeneratePlan={handleGeneratePlan}
-            onAddCustomFood={handleAddCustomFood}
             onSnapMeal={handleSnapMealFromPlan}
           />
         )}
@@ -521,11 +417,7 @@ export default function HomePage() {
             mealPlan={state.mealPlan}
             preselectedMeal={preselectedMeal}
             activeMember={activeMember}
-            peerName={
-              (state.profile.peers || ["You", "Brother"]).find(
-                (p) => p !== activeMember
-              ) || state.profile.brotherName
-            }
+            peerName={otherPeer}
             onSubmitMeal={handleSubmitMeal}
           />
         )}
@@ -533,8 +425,7 @@ export default function HomePage() {
         {activeTab === "review" && (
           <FamilyReviewTab
             activeMember={activeMember}
-            peers={state.profile.peers || ["You", "Brother"]}
-            familyCode={state.profile.familyCode}
+            peers={peerList}
             submissions={state.submissions}
             onApprove={handleApprove}
             onComment={handleComment}
@@ -551,11 +442,57 @@ export default function HomePage() {
             onLogGymSession={handleLogGymSession}
           />
         )}
-
-        {activeTab === "database" && (
-          <FoodDatabaseTab customFoods={state.customFoods} />
-        )}
       </main>
+
+      <nav className="bottom-nav" aria-label="Primary navigation">
+        <div className="bottom-nav-inner">
+          <button
+            type="button"
+            className={`bottom-nav-btn ${
+              activeTab === "planner" ? "active" : ""
+            }`}
+            onClick={() => setActiveTab("planner")}
+          >
+            <ChefHat size={20} />
+            <span>Plan</span>
+          </button>
+
+          <button
+            type="button"
+            className={`bottom-nav-btn ${activeTab === "snap" ? "active" : ""}`}
+            onClick={() => setActiveTab("snap")}
+          >
+            <Camera size={20} />
+            <span>Snap</span>
+          </button>
+
+          <button
+            type="button"
+            className={`bottom-nav-btn ${
+              activeTab === "review" ? "active" : ""
+            }`}
+            onClick={() => setActiveTab("review")}
+          >
+            <ShieldCheck size={20} />
+            <span>Peers</span>
+            {pendingReviewsCount > 0 && (
+              <span className="nav-dot amber">{pendingReviewsCount}</span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className={`bottom-nav-btn ${activeTab === "gym" ? "active" : ""}`}
+            onClick={() => setActiveTab("gym")}
+          >
+            <Dumbbell size={20} />
+            <span>Gym</span>
+            {activePunishmentsCount > 0 && (
+              <span className="nav-dot danger">{activePunishmentsCount}</span>
+            )}
+          </button>
+        </div>
+      </nav>
     </div>
   );
 }
