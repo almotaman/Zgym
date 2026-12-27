@@ -69,7 +69,7 @@ export default function FamilyReviewTab({
 
   const handleCopyInvite = (subId: string) => {
     if (typeof window === "undefined") return;
-    const url = `${window.location.origin}/review/${subId}`;
+    const url = `${window.location.origin}/review?id=${subId}`;
     navigator.clipboard.writeText(url);
     setCopiedId(subId);
     setTimeout(() => setCopiedId(null), 1800);

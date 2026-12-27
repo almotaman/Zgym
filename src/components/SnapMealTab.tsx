@@ -112,7 +112,7 @@ export default function SnapMealTab({
 
   const reviewUrl =
     typeof window !== "undefined" && lastCreated
-      ? `${window.location.origin}/review/${lastCreated.id}`
+      ? `${window.location.origin}/review?id=${lastCreated.id}`
       : "";
 
   const whatsappHref = lastCreated

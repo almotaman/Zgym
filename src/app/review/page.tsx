@@ -2,7 +2,7 @@
 
 import React, { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
   CheckCircle2,
@@ -35,8 +35,8 @@ export default function DirectReviewPage() {
 }
 
 function DirectReviewContent() {
-  const params = useParams<{ id: string }>();
-  const submissionId = params?.id;
+  const searchParams = useSearchParams();
+  const submissionId = searchParams.get("id");
 
   const [submission, setSubmission] = useState<MealSubmission | null>(null);
   const [loading, setLoading] = useState(true);
@@ -46,10 +46,13 @@ function DirectReviewContent() {
   const [showPunishForm, setShowPunishForm] = useState(false);
 
   useEffect(() => {
-    if (!submissionId) return;
     let active = true;
     Promise.resolve().then(() => {
       if (!active) return;
+      if (!submissionId) {
+        setLoading(false);
+        return;
+      }
       const local = loadLocalState();
       const foundLocal = local.submissions.find((s) => s.id === submissionId);
       if (foundLocal) {
@@ -111,7 +114,7 @@ function DirectReviewContent() {
     persistUpdate({
       ...submission,
       status: "approved",
-      reviewerName: "Brother (Judge)",
+      reviewerName: "Brother",
       reviewerComment: comment || "Approved! Clean meal.",
       reviewedAt: new Date().toISOString(),
     });
@@ -121,7 +124,7 @@ function DirectReviewContent() {
     persistUpdate({
       ...submission,
       status: "commented",
-      reviewerName: "Brother (Judge)",
+      reviewerName: "Brother",
       reviewerComment: comment || "You shouldn't have added extra toppings.",
       reviewedAt: new Date().toISOString(),
     });
@@ -134,7 +137,7 @@ function DirectReviewContent() {
     persistUpdate({
       ...submission,
       status: "rejected",
-      reviewerName: "Brother (Judge)",
+      reviewerName: "Brother",
       reviewerComment:
         comment || `Caught eating ${offenseFood}! Gym Tax assigned.`,
       reviewedAt: new Date().toISOString(),
@@ -227,8 +230,7 @@ function DirectReviewContent() {
                 marginBottom: 14,
               }}
             >
-              <strong>Brother&apos;s Verdict:</strong>{" "}
-              {submission.reviewerComment}
+              <strong>Peer Verdict:</strong> {submission.reviewerComment}
             </div>
           )}
 
