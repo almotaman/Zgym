@@ -67,7 +67,7 @@ export interface MealSubmission {
   id: string;
   familyCode: string;
   authorName: string;
-  slot: MealSlot | "__PROFILE__";
+  slot: MealSlot | "__PROFILE__" | "__PUSH_SUB__";
   expectedTag: string;
   expectedCalories: number;
   photoDataUrl: string;

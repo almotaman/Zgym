@@ -11,6 +11,7 @@ import {
 
 const STORAGE_KEY = "zgym_v2_state";
 export const PROFILE_SLOT = "__PROFILE__" as const;
+export const PUSH_SUB_SLOT = "__PUSH_SUB__" as const;
 
 export interface ZgymAppState {
   account: UserAccount;
@@ -186,6 +187,59 @@ export async function syncAccountProfileToSupabase(
   return syncSubmissionToSupabase(profileRow);
 }
 
+function hashEndpoint(endpoint: string): string {
+  let h = 0;
+  for (let i = 0; i < endpoint.length; i++) {
+    h = (h * 31 + endpoint.charCodeAt(i)) | 0;
+  }
+  return Math.abs(h).toString(36);
+}
+
+export async function syncPushSubscriptionToSupabase(
+  account: UserAccount,
+  subscription: PushSubscriptionJSON
+): Promise<boolean> {
+  if (!isSupabaseConfigured || !account.name.trim() || !subscription.endpoint) {
+    return false;
+  }
+  const slug = account.name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-");
+  const code = account.familyCode.trim().toUpperCase();
+  const subRow: MealSubmission = {
+    id: `push-${code}-${slug}-${hashEndpoint(subscription.endpoint)}`,
+    familyCode: code,
+    authorName: account.name.trim(),
+    slot: PUSH_SUB_SLOT,
+    expectedTag: "Push Subscription",
+    expectedCalories: 0,
+    photoDataUrl: "",
+    notes: JSON.stringify(subscription),
+    status: "approved",
+    createdAt: new Date().toISOString(),
+  };
+
+  return syncSubmissionToSupabase(subRow);
+}
+
+export async function deletePushSubscriptionFromSupabase(
+  account: UserAccount,
+  endpoint: string
+): Promise<void> {
+  if (!isSupabaseConfigured || !account.name.trim() || !endpoint) return;
+  const supabase = getSupabaseClient();
+  if (!supabase) return;
+
+  const slug = account.name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-");
+  const code = account.familyCode.trim().toUpperCase();
+  const id = `push-${code}-${slug}-${hashEndpoint(endpoint)}`;
+  await supabase.from("meal_submissions").delete().eq("id", id);
+}
+
 export async function fetchFamilyFeedFromSupabase(familyCode: string): Promise<{
   submissions: MealSubmission[];
   peerProfiles: PeerProfileSnapshot[];
@@ -208,7 +262,9 @@ export async function fetchFamilyFeedFromSupabase(familyCode: string): Promise<{
   const profileMap = new Map<string, PeerProfileSnapshot>();
 
   for (const row of rows) {
-    if (row.slot === PROFILE_SLOT) {
+    if (row.slot === PUSH_SUB_SLOT) {
+      continue;
+    } else if (row.slot === PROFILE_SLOT) {
       let maintenance = 2500;
       let deficit = 500;
       try {

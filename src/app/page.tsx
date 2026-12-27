@@ -5,8 +5,13 @@ import { Camera, SlidersHorizontal, Users } from "lucide-react";
 import GoalsView from "@/components/GoalsView";
 import OnboardingAccount from "@/components/OnboardingAccount";
 import PeerView from "@/components/PeerView";
+import PushPromptBanner from "@/components/PushPromptBanner";
 import SnapMainView from "@/components/SnapMainView";
 import { generateMealPlan } from "@/lib/mealPlanner";
+import {
+  showLocalServiceWorkerAlert,
+  triggerPeerPush,
+} from "@/lib/pushClient";
 import {
   ZgymAppState,
   createInitialAppState,
@@ -31,8 +36,10 @@ export default function HomePage() {
   const [editingAccount, setEditingAccount] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const lastDigestRef = useRef<string>("");
+  const seenKeysRef = useRef<Set<string>>(new Set());
+  const initialSyncDoneRef = useRef(false);
 
-  const pullLiveFeed = useCallback(async (familyCode: string) => {
+  const pullLiveFeed = useCallback(async (familyCode: string, selfName?: string) => {
     if (!isSupabaseConfigured || !familyCode.trim()) return;
     const result = await fetchFamilyFeedFromSupabase(familyCode);
     if (!result) return;
@@ -52,6 +59,38 @@ export default function HomePage() {
 
     if (digest === lastDigestRef.current) return;
     lastDigestRef.current = digest;
+
+    const meLower = (selfName || "").trim().toLowerCase();
+    if (initialSyncDoneRef.current) {
+      for (const s of result.submissions) {
+        const key = `${s.id}:${s.status}:${s.punishment?.status || ""}`;
+        if (!seenKeysRef.current.has(key)) {
+          const isOtherAuthor = s.authorName.trim().toLowerCase() !== meLower;
+          if (isOtherAuthor && s.status === "pending") {
+            showLocalServiceWorkerAlert(
+              `${s.authorName} snapped ${s.slot}`,
+              `Supposed to be: ${s.expectedTag}`
+            );
+          } else if (!isOtherAuthor && s.status === "rejected" && s.punishment?.status === "active") {
+            showLocalServiceWorkerAlert(
+              "Gym Tax Punishment Assigned!",
+              `${s.punishment.title}: ${s.punishment.exerciseSummary}`
+            );
+          } else if (!isOtherAuthor && s.status === "approved") {
+            showLocalServiceWorkerAlert(
+              `${s.reviewerName || "Peer"} approved your ${s.slot}`,
+              s.reviewerComment || "Keep going!"
+            );
+          }
+        }
+      }
+    }
+    seenKeysRef.current = new Set(
+      result.submissions.map(
+        (s) => `${s.id}:${s.status}:${s.punishment?.status || ""}`
+      )
+    );
+    initialSyncDoneRef.current = true;
 
     setState((prev) => {
       const next: ZgymAppState = {
@@ -87,7 +126,7 @@ export default function HomePage() {
 
       if (local.account.onboardingCompleted && isSupabaseConfigured) {
         syncAccountProfileToSupabase(local.account);
-        pullLiveFeed(local.account.familyCode);
+        pullLiveFeed(local.account.familyCode, local.account.name);
       }
     });
 
@@ -103,6 +142,7 @@ export default function HomePage() {
     }
 
     const code = state.account.familyCode.trim().toUpperCase();
+    const myName = state.account.name;
     const supabase = getSupabaseClient();
 
     const channel = supabase
@@ -117,17 +157,17 @@ export default function HomePage() {
               filter: `family_code=eq.${code}`,
             },
             () => {
-              pullLiveFeed(code);
+              pullLiveFeed(code, myName);
             }
           )
           .subscribe()
       : null;
 
     const interval = setInterval(() => {
-      pullLiveFeed(code);
+      pullLiveFeed(code, myName);
     }, 3000);
 
-    const handleFocus = () => pullLiveFeed(code);
+    const handleFocus = () => pullLiveFeed(code, myName);
     window.addEventListener("focus", handleFocus);
     document.addEventListener("visibilitychange", handleFocus);
 
@@ -141,6 +181,7 @@ export default function HomePage() {
     hydrated,
     state.account.onboardingCompleted,
     state.account.familyCode,
+    state.account.name,
     pullLiveFeed,
   ]);
 
@@ -219,7 +260,7 @@ export default function HomePage() {
     });
     setActiveView("snap");
     await syncAccountProfileToSupabase(savedAccount);
-    await pullLiveFeed(savedAccount.familyCode);
+    await pullLiveFeed(savedAccount.familyCode, savedAccount.name);
   };
 
   const handleSubmitMeal = async (payload: {
@@ -248,7 +289,14 @@ export default function HomePage() {
     }));
 
     await syncSubmissionToSupabase(submission);
-    await pullLiveFeed(state.account.familyCode);
+    triggerPeerPush({
+      familyCode: submission.familyCode,
+      senderName: submission.authorName,
+      title: `${submission.authorName} snapped ${submission.slot}`,
+      body: `Supposed to be: ${submission.expectedTag} (${submission.expectedCalories} kcal)`,
+      url: `/review?id=${submission.id}`,
+    });
+    await pullLiveFeed(state.account.familyCode, state.account.name);
     return submission;
   };
 
@@ -270,7 +318,14 @@ export default function HomePage() {
     }));
     if (updatedSub) {
       await syncSubmissionToSupabase(updatedSub);
-      await pullLiveFeed(state.account.familyCode);
+      triggerPeerPush({
+        familyCode: updatedSub.familyCode,
+        senderName: state.account.name,
+        title: `${state.account.name} approved your ${updatedSub.slot}`,
+        body: comment,
+        url: "/",
+      });
+      await pullLiveFeed(state.account.familyCode, state.account.name);
     }
   };
 
@@ -292,7 +347,14 @@ export default function HomePage() {
     }));
     if (updatedSub) {
       await syncSubmissionToSupabase(updatedSub);
-      await pullLiveFeed(state.account.familyCode);
+      triggerPeerPush({
+        familyCode: updatedSub.familyCode,
+        senderName: state.account.name,
+        title: `${state.account.name} commented on your ${updatedSub.slot}`,
+        body: comment,
+        url: "/",
+      });
+      await pullLiveFeed(state.account.familyCode, state.account.name);
     }
   };
 
@@ -324,7 +386,14 @@ export default function HomePage() {
     }));
     if (updatedSub) {
       await syncSubmissionToSupabase(updatedSub);
-      await pullLiveFeed(state.account.familyCode);
+      triggerPeerPush({
+        familyCode: updatedSub.familyCode,
+        senderName: state.account.name,
+        title: `${state.account.name} assigned a Gym Tax!`,
+        body: `${punishmentInput.title}: ${punishmentInput.exerciseSummary}`,
+        url: "/",
+      });
+      await pullLiveFeed(state.account.familyCode, state.account.name);
     }
   };
 
@@ -352,7 +421,14 @@ export default function HomePage() {
     }));
     if (updatedSub) {
       await syncSubmissionToSupabase(updatedSub);
-      await pullLiveFeed(state.account.familyCode);
+      triggerPeerPush({
+        familyCode: updatedSub.familyCode,
+        senderName: state.account.name,
+        title: `${state.account.name} uploaded Gym Proof`,
+        body: "Tap to verify and clear their Gym Tax.",
+        url: "/",
+      });
+      await pullLiveFeed(state.account.familyCode, state.account.name);
     }
   };
 
@@ -375,7 +451,14 @@ export default function HomePage() {
     }));
     if (updatedSub) {
       await syncSubmissionToSupabase(updatedSub);
-      await pullLiveFeed(state.account.familyCode);
+      triggerPeerPush({
+        familyCode: updatedSub.familyCode,
+        senderName: state.account.name,
+        title: `${state.account.name} cleared your Gym Tax!`,
+        body: "Debt paid. Keep your streak alive!",
+        url: "/",
+      });
+      await pullLiveFeed(state.account.familyCode, state.account.name);
     }
   };
 
@@ -523,6 +606,8 @@ export default function HomePage() {
             </span>
           </div>
         )}
+
+        <PushPromptBanner account={state.account} />
 
         {activeView === "snap" && (
           <SnapMainView

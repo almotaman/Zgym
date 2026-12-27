@@ -11,6 +11,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { PUNISHMENT_PRESETS } from "@/data/foods";
+import { triggerPeerPush } from "@/lib/pushClient";
 import {
   fetchSubmissionByIdFromSupabase,
   loadLocalAppState,
@@ -76,7 +77,7 @@ function DirectReviewContent() {
     };
   }, [submissionId]);
 
-  const persistUpdate = (updated: MealSubmission) => {
+  const persistUpdate = (updated: MealSubmission, pushTitle: string, pushBody: string) => {
     setSubmission(updated);
     const local = loadLocalAppState();
     const exists = local.submissions.some((s) => s.id === updated.id);
@@ -85,6 +86,13 @@ function DirectReviewContent() {
       : [updated, ...local.submissions];
     saveLocalAppState({ ...local, submissions: nextSubs });
     syncSubmissionToSupabase(updated);
+    triggerPeerPush({
+      familyCode: updated.familyCode,
+      senderName: updated.reviewerName || "Peer",
+      title: pushTitle,
+      body: pushBody,
+      url: "/",
+    });
   };
 
   if (loading) {
@@ -110,49 +118,68 @@ function DirectReviewContent() {
     );
   }
 
+  const getReviewerName = () => loadLocalAppState().account.name || "Peer";
+
   const handleApprove = () => {
-    persistUpdate({
-      ...submission,
-      status: "approved",
-      reviewerName: "Brother",
-      reviewerComment: comment || "Approved! Clean meal.",
-      reviewedAt: new Date().toISOString(),
-    });
+    const reviewer = getReviewerName();
+    const text = comment || "Approved! Clean meal.";
+    persistUpdate(
+      {
+        ...submission,
+        status: "approved",
+        reviewerName: reviewer,
+        reviewerComment: text,
+        reviewedAt: new Date().toISOString(),
+      },
+      `${reviewer} approved your ${submission.slot}`,
+      text
+    );
   };
 
   const handleComment = () => {
-    persistUpdate({
-      ...submission,
-      status: "commented",
-      reviewerName: "Brother",
-      reviewerComment: comment || "You shouldn't have added extra toppings.",
-      reviewedAt: new Date().toISOString(),
-    });
+    const reviewer = getReviewerName();
+    const text = comment || "You shouldn't have added extra toppings.";
+    persistUpdate(
+      {
+        ...submission,
+        status: "commented",
+        reviewerName: reviewer,
+        reviewerComment: text,
+        reviewedAt: new Date().toISOString(),
+      },
+      `${reviewer} commented on your ${submission.slot}`,
+      text
+    );
   };
 
   const handlePunish = () => {
+    const reviewer = getReviewerName();
     const preset =
       PUNISHMENT_PRESETS.find((p) => p.id === presetId) ||
       PUNISHMENT_PRESETS[0];
-    persistUpdate({
-      ...submission,
-      status: "rejected",
-      reviewerName: "Brother",
-      reviewerComment:
-        comment || `Caught eating ${offenseFood}! Gym Tax assigned.`,
-      reviewedAt: new Date().toISOString(),
-      punishment: {
-        id: `pun-${Date.now()}`,
-        title: preset.title,
-        description: preset.description,
-        exerciseSummary: preset.exerciseSummary,
-        severity: preset.severity,
-        offenseFood,
-        extraCaloriesEstimate: preset.calorieEquivalent,
-        status: "active",
-        assignedAt: new Date().toISOString(),
+    persistUpdate(
+      {
+        ...submission,
+        status: "rejected",
+        reviewerName: reviewer,
+        reviewerComment:
+          comment || `Caught eating ${offenseFood}! Gym Tax assigned.`,
+        reviewedAt: new Date().toISOString(),
+        punishment: {
+          id: `pun-${Date.now()}`,
+          title: preset.title,
+          description: preset.description,
+          exerciseSummary: preset.exerciseSummary,
+          severity: preset.severity,
+          offenseFood,
+          extraCaloriesEstimate: preset.calorieEquivalent,
+          status: "active",
+          assignedAt: new Date().toISOString(),
+        },
       },
-    });
+      `${reviewer} assigned a Gym Tax!`,
+      `${preset.title}: ${preset.exerciseSummary}`
+    );
     setShowPunishForm(false);
   };
 
