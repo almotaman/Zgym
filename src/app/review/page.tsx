@@ -13,8 +13,8 @@ import {
 import { PUNISHMENT_PRESETS } from "@/data/foods";
 import {
   fetchSubmissionByIdFromSupabase,
-  loadLocalState,
-  saveLocalState,
+  loadLocalAppState,
+  saveLocalAppState,
   syncSubmissionToSupabase,
 } from "@/lib/store";
 import { isSupabaseConfigured } from "@/lib/supabase";
@@ -53,7 +53,7 @@ function DirectReviewContent() {
         setLoading(false);
         return;
       }
-      const local = loadLocalState();
+      const local = loadLocalAppState();
       const foundLocal = local.submissions.find((s) => s.id === submissionId);
       if (foundLocal) {
         setSubmission(foundLocal);
@@ -78,12 +78,12 @@ function DirectReviewContent() {
 
   const persistUpdate = (updated: MealSubmission) => {
     setSubmission(updated);
-    const local = loadLocalState();
+    const local = loadLocalAppState();
     const exists = local.submissions.some((s) => s.id === updated.id);
     const nextSubs = exists
       ? local.submissions.map((s) => (s.id === updated.id ? updated : s))
       : [updated, ...local.submissions];
-    saveLocalState({ ...local, submissions: nextSubs });
+    saveLocalAppState({ ...local, submissions: nextSubs });
     syncSubmissionToSupabase(updated);
   };
 

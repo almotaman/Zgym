@@ -28,3 +28,6 @@ create policy "Allow public family access"
   for all
   using (true)
   with check (true);
+
+-- Enable instant Supabase Realtime updates across phones
+alter publication supabase_realtime add table public.meal_submissions;

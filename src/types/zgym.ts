@@ -67,7 +67,7 @@ export interface MealSubmission {
   id: string;
   familyCode: string;
   authorName: string;
-  slot: MealSlot;
+  slot: MealSlot | "__PROFILE__";
   expectedTag: string;
   expectedCalories: number;
   photoDataUrl: string;
@@ -80,39 +80,21 @@ export interface MealSubmission {
   reviewedAt?: string;
 }
 
-export interface GymExercise {
+export interface PeerProfileSnapshot {
   name: string;
-  sets: number;
-  reps: string;
-  weightKg: number;
+  dailyTargetCalories: number;
+  maintenanceCalories: number;
+  deficitCalories: number;
+  updatedAt: string;
 }
 
-export interface GymSession {
+export interface UserAccount {
   id: string;
+  name: string;
   familyCode: string;
-  authorName: string;
-  title: string;
-  workoutType: "Strength" | "Cardio" | "HIIT" | "Punishment Burn";
-  durationMinutes: number;
-  caloriesBurned: number;
-  exercises: GymExercise[];
-  photoDataUrl?: string;
-  status: "pending" | "approved";
-  reviewerComment?: string;
-  createdAt: string;
-}
-
-export interface FamilyProfile {
-  familyCode: string;
-  userName: string;
-  brotherName: string;
-  peers: string[];
   maintenanceCalories: number;
   deficitCalories: number;
   dailyTargetCalories: number;
-  streakDays: number;
-  disciplinePoints: number;
+  onboardingCompleted: boolean;
+  goalsCompleted: boolean;
 }
-
-export type ActiveRole = "athlete" | "reviewer";
-

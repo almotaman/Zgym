@@ -1,22 +1,24 @@
-import {
-  FamilyProfile,
-  FoodItem,
-  GymSession,
-  MealSubmission,
-  PlannedMeal,
-} from "@/types/zgym";
+import { FOOD_DATABASE } from "@/data/foods";
 import { generateMealPlan } from "@/lib/mealPlanner";
 import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
+import {
+  FoodItem,
+  MealSubmission,
+  PeerProfileSnapshot,
+  PlannedMeal,
+  UserAccount,
+} from "@/types/zgym";
 
-const STORAGE_KEY = "zgym_state_v1";
+const STORAGE_KEY = "zgym_v2_state";
+export const PROFILE_SLOT = "__PROFILE__" as const;
 
-export interface ZgymState {
-  profile: FamilyProfile;
+export interface ZgymAppState {
+  account: UserAccount;
   availableFoodIds: string[];
   customFoods: FoodItem[];
   mealPlan: PlannedMeal[];
   submissions: MealSubmission[];
-  gymSessions: GymSession[];
+  peerProfiles: PeerProfileSnapshot[];
 }
 
 export const DEFAULT_PANTRY_IDS = [
@@ -31,154 +33,115 @@ export const DEFAULT_PANTRY_IDS = [
   "olive-oil",
 ];
 
-// Clean inline SVG illustrations for seeded demo items so there are zero broken images
-const DEMO_MEAL_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
-  `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="520" viewBox="0 0 800 520">
-    <rect width="800" height="520" fill="#f3f1ec"/>
-    <circle cx="400" cy="260" r="190" fill="#ffffff" stroke="#d9d4c7" stroke-width="6"/>
-    <circle cx="400" cy="260" r="158" fill="#faf9f6"/>
-    <ellipse cx="330" cy="230" rx="74" ry="52" fill="#d97736"/>
-    <ellipse cx="330" cy="230" rx="58" ry="38" fill="#e59254"/>
-    <circle cx="470" cy="220" r="52" fill="#f4efe2" stroke="#e2dac6" stroke-width="3"/>
-    <circle cx="420" cy="325" r="34" fill="#e2b45a"/>
-    <circle cx="475" cy="315" r="28" fill="#d9a548"/>
-    <circle cx="340" cy="325" r="30" fill="#4f9b5e"/>
-    <text x="400" y="485" font-family="sans-serif" font-size="22" font-weight="600" fill="#3f3f46" text-anchor="middle">Sample Proof: Chicken, White Rice &amp; Roasted Potatoes</text>
-  </svg>`
-)}`;
+export function generateFamilyCode(): string {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let out = "ZG-";
+  for (let i = 0; i < 4; i++) {
+    out += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return out;
+}
 
-export function createInitialState(): ZgymState {
-  const profile: FamilyProfile = {
-    familyCode: "ZGYM-FAM-2026",
-    userName: "You",
-    brotherName: "Brother",
-    peers: ["You", "Brother"],
-    maintenanceCalories: 2600,
+export function createInitialAppState(): ZgymAppState {
+  const account: UserAccount = {
+    id: "acc-local",
+    name: "",
+    familyCode: "ZG-2026",
+    maintenanceCalories: 2500,
     deficitCalories: 500,
-    dailyTargetCalories: 2100,
-    streakDays: 4,
-    disciplinePoints: 80,
+    dailyTargetCalories: 2000,
+    onboardingCompleted: false,
+    goalsCompleted: false,
   };
 
-  const mealPlan = generateMealPlan(
-    profile.dailyTargetCalories,
-    DEFAULT_PANTRY_IDS
-  );
-
-  const oneHourAgo = "2026-12-27T11:30:00.000Z";
-  const fourHoursAgo = "2026-12-27T08:30:00.000Z";
-  const fiveHoursAgo = "2026-12-27T07:30:00.000Z";
-
-  const submissions: MealSubmission[] = [
-    {
-      id: "sub-demo-pending",
-      familyCode: profile.familyCode,
-      authorName: profile.userName,
-      slot: "Lunch",
-      expectedTag: "Chicken Breast, White Rice & Potatoes",
-      expectedCalories: 680,
-      photoDataUrl: DEMO_MEAL_SVG,
-      notes: "200g grilled chicken, 160g rice, 180g air-fried potatoes. Zero oil!",
-      status: "pending",
-      createdAt: oneHourAgo,
-    },
-    {
-      id: "sub-demo-brother-breakfast",
-      familyCode: profile.familyCode,
-      authorName: profile.brotherName,
-      slot: "Breakfast",
-      expectedTag: "Egg Whites, Whole Wheat Bread & Greek Yogurt",
-      expectedCalories: 460,
-      photoDataUrl: DEMO_MEAL_SVG,
-      notes: "Quick breakfast before work. Still owe Lunch photo.",
-      status: "approved",
-      reviewerName: profile.userName,
-      reviewerComment: "Clean breakfast. Waiting on your lunch photo!",
-      createdAt: fourHoursAgo,
-      reviewedAt: fourHoursAgo,
-    },
-    {
-      id: "sub-demo-approved",
-      familyCode: profile.familyCode,
-      authorName: profile.userName,
-      slot: "Breakfast",
-      expectedTag: "Whole Eggs, Rolled Oats & Banana",
-      expectedCalories: 510,
-      photoDataUrl: DEMO_MEAL_SVG,
-      notes: "3 boiled eggs + 60g oats with banana.",
-      status: "approved",
-      reviewerName: profile.brotherName,
-      reviewerComment: "Clean plate. Portions look exact. Keep the streak going!",
-      createdAt: fiveHoursAgo,
-      reviewedAt: fiveHoursAgo,
-    },
-  ];
-
-  const gymSessions: GymSession[] = [
-    {
-      id: "gym-demo-1",
-      familyCode: profile.familyCode,
-      authorName: profile.userName,
-      title: "Upper Body Push + Incline Walk",
-      workoutType: "Strength",
-      durationMinutes: 55,
-      caloriesBurned: 410,
-      exercises: [
-        { name: "Incline Dumbbell Press", sets: 4, reps: "8-10", weightKg: 28 },
-        { name: "Overhead Shoulder Press", sets: 3, reps: "10", weightKg: 40 },
-        { name: "Cable Tricep Pushdown", sets: 3, reps: "12", weightKg: 25 },
-      ],
-      status: "approved",
-      reviewerComment: "Solid upper session.",
-      createdAt: fiveHoursAgo,
-    },
-  ];
-
   return {
-    profile,
+    account,
     availableFoodIds: DEFAULT_PANTRY_IDS,
     customFoods: [],
-    mealPlan,
-    submissions,
-    gymSessions,
+    mealPlan: generateMealPlan(
+      account.dailyTargetCalories,
+      DEFAULT_PANTRY_IDS,
+      []
+    ),
+    submissions: [],
+    peerProfiles: [],
   };
 }
 
-export function loadLocalState(): ZgymState {
-  if (typeof window === "undefined") return createInitialState();
+export function loadLocalAppState(): ZgymAppState {
+  if (typeof window === "undefined") return createInitialAppState();
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) {
-      const initial = createInitialState();
+      const initial = createInitialAppState();
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(initial));
       return initial;
     }
-    return JSON.parse(raw) as ZgymState;
+    const parsed = JSON.parse(raw) as Partial<ZgymAppState>;
+    const base = createInitialAppState();
+    return {
+      ...base,
+      ...parsed,
+      account: { ...base.account, ...(parsed.account || {}) },
+      availableFoodIds: parsed.availableFoodIds || base.availableFoodIds,
+      customFoods: parsed.customFoods || [],
+      mealPlan:
+        parsed.mealPlan && parsed.mealPlan.length > 0
+          ? parsed.mealPlan
+          : generateMealPlan(
+              parsed.account?.dailyTargetCalories || 2000,
+              parsed.availableFoodIds || DEFAULT_PANTRY_IDS,
+              parsed.customFoods || []
+            ),
+      submissions: parsed.submissions || [],
+      peerProfiles: parsed.peerProfiles || [],
+    };
   } catch {
-    return createInitialState();
+    return createInitialAppState();
   }
 }
 
-export function saveLocalState(state: ZgymState): void {
+export function saveLocalAppState(state: ZgymAppState): void {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch {
-    // Ignore quota errors if localStorage is full
+    // Ignore storage quota errors
   }
+}
+
+function mapRowToSubmission(row: Record<string, unknown>): MealSubmission {
+  return {
+    id: String(row.id),
+    familyCode: String(row.family_code),
+    authorName: String(row.author_name),
+    slot: row.slot as MealSubmission["slot"],
+    expectedTag: String(row.expected_tag),
+    expectedCalories: Number(row.expected_calories) || 0,
+    photoDataUrl: String(row.photo_data_url || ""),
+    notes: String(row.notes ?? ""),
+    status: row.status as MealSubmission["status"],
+    reviewerName: row.reviewer_name ? String(row.reviewer_name) : undefined,
+    reviewerComment: row.reviewer_comment
+      ? String(row.reviewer_comment)
+      : undefined,
+    punishment: (row.punishment as MealSubmission["punishment"]) ?? undefined,
+    createdAt: String(row.created_at),
+    reviewedAt: row.reviewed_at ? String(row.reviewed_at) : undefined,
+  };
 }
 
 export async function syncSubmissionToSupabase(
   submission: MealSubmission
-): Promise<void> {
-  if (!isSupabaseConfigured) return;
+): Promise<boolean> {
+  if (!isSupabaseConfigured) return false;
   const supabase = getSupabaseClient();
-  if (!supabase) return;
+  if (!supabase) return false;
 
-  await supabase.from("meal_submissions").upsert({
+  const { error } = await supabase.from("meal_submissions").upsert({
     id: submission.id,
-    family_code: submission.familyCode,
-    author_name: submission.authorName,
+    family_code: submission.familyCode.trim().toUpperCase(),
+    author_name: submission.authorName.trim(),
     slot: submission.slot,
     expected_tag: submission.expectedTag,
     expected_calories: submission.expectedCalories,
@@ -191,40 +154,88 @@ export async function syncSubmissionToSupabase(
     created_at: submission.createdAt,
     reviewed_at: submission.reviewedAt ?? null,
   });
+
+  return !error;
 }
 
-export async function fetchSubmissionsFromSupabase(
-  familyCode: string
-): Promise<MealSubmission[] | null> {
-  if (!isSupabaseConfigured) return null;
+export async function syncAccountProfileToSupabase(
+  account: UserAccount
+): Promise<boolean> {
+  if (!isSupabaseConfigured || !account.name.trim()) return false;
+  const slug = account.name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-");
+  const profileRow: MealSubmission = {
+    id: `profile-${account.familyCode.trim().toUpperCase()}-${slug}`,
+    familyCode: account.familyCode.trim().toUpperCase(),
+    authorName: account.name.trim(),
+    slot: PROFILE_SLOT,
+    expectedTag: `Goal: ${account.dailyTargetCalories} kcal`,
+    expectedCalories: account.dailyTargetCalories,
+    photoDataUrl: "",
+    notes: JSON.stringify({
+      maintenanceCalories: account.maintenanceCalories,
+      deficitCalories: account.deficitCalories,
+      dailyTargetCalories: account.dailyTargetCalories,
+    }),
+    status: "approved",
+    createdAt: new Date().toISOString(),
+  };
+
+  return syncSubmissionToSupabase(profileRow);
+}
+
+export async function fetchFamilyFeedFromSupabase(familyCode: string): Promise<{
+  submissions: MealSubmission[];
+  peerProfiles: PeerProfileSnapshot[];
+} | null> {
+  if (!isSupabaseConfigured || !familyCode.trim()) return null;
   const supabase = getSupabaseClient();
   if (!supabase) return null;
 
   const { data, error } = await supabase
     .from("meal_submissions")
     .select("*")
-    .eq("family_code", familyCode)
+    .eq("family_code", familyCode.trim().toUpperCase())
     .order("created_at", { ascending: false })
-    .limit(50);
+    .limit(100);
 
   if (error || !data) return null;
 
-  return data.map((row) => ({
-    id: row.id,
-    familyCode: row.family_code,
-    authorName: row.author_name,
-    slot: row.slot,
-    expectedTag: row.expected_tag,
-    expectedCalories: row.expected_calories,
-    photoDataUrl: row.photo_data_url,
-    notes: row.notes ?? "",
-    status: row.status,
-    reviewerName: row.reviewer_name ?? undefined,
-    reviewerComment: row.reviewer_comment ?? undefined,
-    punishment: row.punishment ?? undefined,
-    createdAt: row.created_at,
-    reviewedAt: row.reviewed_at ?? undefined,
-  }));
+  const rows = data.map((r) => mapRowToSubmission(r as Record<string, unknown>));
+  const submissions: MealSubmission[] = [];
+  const profileMap = new Map<string, PeerProfileSnapshot>();
+
+  for (const row of rows) {
+    if (row.slot === PROFILE_SLOT) {
+      let maintenance = 2500;
+      let deficit = 500;
+      try {
+        const parsed = JSON.parse(row.notes || "{}");
+        if (parsed.maintenanceCalories) maintenance = parsed.maintenanceCalories;
+        if (parsed.deficitCalories) deficit = parsed.deficitCalories;
+      } catch {
+        // ignore JSON parse issues
+      }
+      if (!profileMap.has(row.authorName)) {
+        profileMap.set(row.authorName, {
+          name: row.authorName,
+          dailyTargetCalories: row.expectedCalories,
+          maintenanceCalories: maintenance,
+          deficitCalories: deficit,
+          updatedAt: row.createdAt,
+        });
+      }
+    } else {
+      submissions.push(row);
+    }
+  }
+
+  return {
+    submissions,
+    peerProfiles: Array.from(profileMap.values()),
+  };
 }
 
 export async function fetchSubmissionByIdFromSupabase(
@@ -241,21 +252,60 @@ export async function fetchSubmissionByIdFromSupabase(
     .single();
 
   if (error || !data) return null;
+  return mapRowToSubmission(data as Record<string, unknown>);
+}
+
+export function computePeerStats(
+  peerName: string,
+  submissions: MealSubmission[],
+  peerProfiles: PeerProfileSnapshot[]
+) {
+  const mine = submissions.filter(
+    (s) => s.authorName.toLowerCase() === peerName.toLowerCase()
+  );
+  const approved = mine.filter((s) => s.status === "approved").length;
+  const commented = mine.filter((s) => s.status === "commented").length;
+  const rejected = mine.filter((s) => s.status === "rejected").length;
+  const clearedTaxes = mine.filter(
+    (s) => s.punishment && s.punishment.status === "cleared"
+  ).length;
+  const activeTaxes = mine.filter(
+    (s) => s.punishment && s.punishment.status !== "cleared"
+  ).length;
+
+  let streak = 0;
+  for (const s of mine) {
+    if (s.status === "approved") streak++;
+    else if (s.status === "rejected") break;
+  }
+
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayCalories = mine
+    .filter((s) => s.createdAt.slice(0, 10) === todayStr)
+    .reduce((sum, s) => sum + s.expectedCalories, 0);
+
+  const profile = peerProfiles.find(
+    (p) => p.name.toLowerCase() === peerName.toLowerCase()
+  );
+
+  const points = Math.max(
+    0,
+    approved * 10 + clearedTaxes * 15 - commented * 5 - rejected * 20
+  );
 
   return {
-    id: data.id,
-    familyCode: data.family_code,
-    authorName: data.author_name,
-    slot: data.slot,
-    expectedTag: data.expected_tag,
-    expectedCalories: data.expected_calories,
-    photoDataUrl: data.photo_data_url,
-    notes: data.notes ?? "",
-    status: data.status,
-    reviewerName: data.reviewer_name ?? undefined,
-    reviewerComment: data.reviewer_comment ?? undefined,
-    punishment: data.punishment ?? undefined,
-    createdAt: data.created_at,
-    reviewedAt: data.reviewed_at ?? undefined,
+    name: peerName,
+    dailyTargetCalories: profile?.dailyTargetCalories || 2000,
+    todayCalories,
+    approved,
+    streak,
+    clearedTaxes,
+    activeTaxes,
+    points,
+    totalMeals: mine.length,
   };
+}
+
+export function getAllCatalogFoods(customFoods: FoodItem[] = []): FoodItem[] {
+  return [...FOOD_DATABASE, ...customFoods];
 }

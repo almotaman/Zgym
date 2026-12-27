@@ -1,103 +1,183 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import {
-  Camera,
-  ChefHat,
-  Dumbbell,
-  Gavel,
-  ShieldCheck,
-  UserCheck,
-  Users,
-} from "lucide-react";
-import FamilyReviewTab from "@/components/FamilyReviewTab";
-import GymPunishmentsTab from "@/components/GymPunishmentsTab";
-import MealPlannerTab from "@/components/MealPlannerTab";
-import SnapMealTab from "@/components/SnapMealTab";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Camera, SlidersHorizontal, Users } from "lucide-react";
+import GoalsView from "@/components/GoalsView";
+import OnboardingAccount from "@/components/OnboardingAccount";
+import PeerView from "@/components/PeerView";
+import SnapMainView from "@/components/SnapMainView";
 import { generateMealPlan } from "@/lib/mealPlanner";
 import {
-  ZgymState,
-  createInitialState,
-  fetchSubmissionsFromSupabase,
-  loadLocalState,
-  saveLocalState,
+  ZgymAppState,
+  createInitialAppState,
+  fetchFamilyFeedFromSupabase,
+  loadLocalAppState,
+  saveLocalAppState,
+  syncAccountProfileToSupabase,
   syncSubmissionToSupabase,
 } from "@/lib/store";
-import { isSupabaseConfigured } from "@/lib/supabase";
-import {
-  GymExercise,
-  GymSession,
-  MealSlot,
-  MealSubmission,
-  PlannedMeal,
-  Punishment,
-} from "@/types/zgym";
+import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
+import { MealSlot, MealSubmission, Punishment } from "@/types/zgym";
 
-type TabId = "planner" | "snap" | "review" | "gym";
+type ActiveView = "snap" | "peer" | "goals";
 
 export default function HomePage() {
-  const [state, setState] = useState<ZgymState>(() => createInitialState());
-  const [hydrated, setHydrated] = useState(false);
-  const [activeTab, setActiveTab] = useState<TabId>("planner");
-  const [activeMember, setActiveMember] = useState<string>("You");
-  const [preselectedMeal, setPreselectedMeal] = useState<PlannedMeal | null>(
-    null
+  const [state, setState] = useState<ZgymAppState>(() =>
+    createInitialAppState()
   );
+  const [hydrated, setHydrated] = useState(false);
+  const [activeView, setActiveView] = useState<ActiveView>("snap");
+  const [joinCodeFromUrl, setJoinCodeFromUrl] = useState("");
+  const [editingAccount, setEditingAccount] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const lastDigestRef = useRef<string>("");
 
+  const pullLiveFeed = useCallback(async (familyCode: string) => {
+    if (!isSupabaseConfigured || !familyCode.trim()) return;
+    const result = await fetchFamilyFeedFromSupabase(familyCode);
+    if (!result) return;
+
+    const digest = JSON.stringify([
+      result.submissions.map((s) => `${s.id}:${s.status}:${s.punishment?.status || ""}:${s.reviewedAt || ""}`),
+      result.peerProfiles.map((p) => `${p.name}:${p.dailyTargetCalories}:${p.updatedAt}`),
+    ]);
+
+    setLastSyncedAt(
+      new Date().toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      })
+    );
+
+    if (digest === lastDigestRef.current) return;
+    lastDigestRef.current = digest;
+
+    setState((prev) => {
+      const next: ZgymAppState = {
+        ...prev,
+        submissions: result.submissions,
+        peerProfiles: result.peerProfiles,
+      };
+      saveLocalAppState(next);
+      return next;
+    });
+  }, []);
+
+  // Initial hydration + URL ?join=CODE check
   useEffect(() => {
     let active = true;
-    const syncRemote = (familyCode: string) => {
-      if (!isSupabaseConfigured) return;
-      fetchSubmissionsFromSupabase(familyCode).then((remote) => {
-        if (active && remote && remote.length > 0) {
-          setState((prev) => {
-            const next = { ...prev, submissions: remote };
-            saveLocalState(next);
-            return next;
-          });
-        }
-      });
-    };
-
     Promise.resolve().then(() => {
       if (!active) return;
-      const local = loadLocalState();
+      const local = loadLocalAppState();
+      const params = new URLSearchParams(window.location.search);
+      const joinParam = params.get("join")?.trim().toUpperCase() || "";
+
+      if (joinParam) {
+        setJoinCodeFromUrl(joinParam);
+        if (!local.account.onboardingCompleted) {
+          local.account.familyCode = joinParam;
+        } else if (joinParam !== local.account.familyCode) {
+          setEditingAccount(true);
+        }
+      }
+
       setState(local);
       setHydrated(true);
-      syncRemote(local.profile.familyCode);
-    });
 
-    const interval = isSupabaseConfigured
-      ? setInterval(() => syncRemote(state.profile.familyCode), 15000)
-      : null;
+      if (local.account.onboardingCompleted && isSupabaseConfigured) {
+        syncAccountProfileToSupabase(local.account);
+        pullLiveFeed(local.account.familyCode);
+      }
+    });
 
     return () => {
       active = false;
-      if (interval) clearInterval(interval);
     };
-  }, [state.profile.familyCode]);
+  }, [pullLiveFeed]);
 
-  const updateState = (updater: (prev: ZgymState) => ZgymState) => {
+  // Automatic Live Sync: Supabase Realtime + 3s silent poll + focus/visibility refresh
+  useEffect(() => {
+    if (!hydrated || !state.account.onboardingCompleted || !isSupabaseConfigured) {
+      return;
+    }
+
+    const code = state.account.familyCode.trim().toUpperCase();
+    const supabase = getSupabaseClient();
+
+    const channel = supabase
+      ? supabase
+          .channel(`zgym-${code}`)
+          .on(
+            "postgres_changes",
+            {
+              event: "*",
+              schema: "public",
+              table: "meal_submissions",
+              filter: `family_code=eq.${code}`,
+            },
+            () => {
+              pullLiveFeed(code);
+            }
+          )
+          .subscribe()
+      : null;
+
+    const interval = setInterval(() => {
+      pullLiveFeed(code);
+    }, 3000);
+
+    const handleFocus = () => pullLiveFeed(code);
+    window.addEventListener("focus", handleFocus);
+    document.addEventListener("visibilitychange", handleFocus);
+
+    return () => {
+      if (channel && supabase) supabase.removeChannel(channel);
+      clearInterval(interval);
+      window.removeEventListener("focus", handleFocus);
+      document.removeEventListener("visibilitychange", handleFocus);
+    };
+  }, [
+    hydrated,
+    state.account.onboardingCompleted,
+    state.account.familyCode,
+    pullLiveFeed,
+  ]);
+
+  const updateState = (updater: (prev: ZgymAppState) => ZgymAppState) => {
     setState((prev) => {
       const next = updater(prev);
-      saveLocalState(next);
+      saveLocalAppState(next);
       return next;
     });
   };
 
-  const pendingReviewsCount = state.submissions.filter(
-    (s) => s.status === "pending"
-  ).length;
-  const activePunishmentsCount = state.submissions.filter(
-    (s) => s.punishment && s.punishment.status !== "cleared"
-  ).length;
+  const handleCompleteAccount = async (name: string, familyCode: string) => {
+    const cleanCode = familyCode.trim().toUpperCase();
+    let updatedAccount = state.account;
 
-  const handleUpdateDeficit = (maintenance: number, deficit: number) => {
+    updateState((prev) => {
+      updatedAccount = {
+        ...prev.account,
+        id: `acc-${name.toLowerCase().replace(/[^a-z0-9]/g, "")}-${cleanCode}`,
+        name,
+        familyCode: cleanCode,
+        onboardingCompleted: true,
+      };
+      return { ...prev, account: updatedAccount };
+    });
+
+    setEditingAccount(false);
+    await syncAccountProfileToSupabase(updatedAccount);
+    await pullLiveFeed(cleanCode);
+  };
+
+  const handleUpdateGoals = (maintenance: number, deficit: number) => {
     const dailyTarget = Math.max(1200, maintenance - deficit);
     updateState((prev) => ({
       ...prev,
-      profile: {
-        ...prev.profile,
+      account: {
+        ...prev.account,
         maintenanceCalories: maintenance,
         deficitCalories: deficit,
         dailyTargetCalories: dailyTarget,
@@ -116,37 +196,43 @@ export default function HomePage() {
       const nextIds = exists
         ? prev.availableFoodIds.filter((id) => id !== foodId)
         : [...prev.availableFoodIds, foodId];
-      return { ...prev, availableFoodIds: nextIds };
+      return {
+        ...prev,
+        availableFoodIds: nextIds,
+        mealPlan: generateMealPlan(
+          prev.account.dailyTargetCalories,
+          nextIds,
+          prev.customFoods
+        ),
+      };
     });
   };
 
-  const handleGeneratePlan = () => {
-    updateState((prev) => ({
-      ...prev,
-      mealPlan: generateMealPlan(
-        prev.profile.dailyTargetCalories,
-        prev.availableFoodIds,
-        prev.customFoods
-      ),
-    }));
+  const handleSaveGoals = async () => {
+    let savedAccount = state.account;
+    updateState((prev) => {
+      savedAccount = {
+        ...prev.account,
+        goalsCompleted: true,
+      };
+      return { ...prev, account: savedAccount };
+    });
+    setActiveView("snap");
+    await syncAccountProfileToSupabase(savedAccount);
+    await pullLiveFeed(savedAccount.familyCode);
   };
 
-  const handleSnapMealFromPlan = (meal: PlannedMeal) => {
-    setPreselectedMeal(meal);
-    setActiveTab("snap");
-  };
-
-  const handleSubmitMeal = (payload: {
+  const handleSubmitMeal = async (payload: {
     slot: MealSlot;
     expectedTag: string;
     expectedCalories: number;
     photoDataUrl: string;
     notes: string;
-  }): MealSubmission => {
+  }): Promise<MealSubmission> => {
     const submission: MealSubmission = {
       id: `sub-${Date.now()}`,
-      familyCode: state.profile.familyCode,
-      authorName: activeMember,
+      familyCode: state.account.familyCode.trim().toUpperCase(),
+      authorName: state.account.name.trim(),
       slot: payload.slot,
       expectedTag: payload.expectedTag,
       expectedCalories: payload.expectedCalories,
@@ -161,76 +247,69 @@ export default function HomePage() {
       submissions: [submission, ...prev.submissions],
     }));
 
-    syncSubmissionToSupabase(submission);
+    await syncSubmissionToSupabase(submission);
+    await pullLiveFeed(state.account.familyCode);
     return submission;
   };
 
-  const handleApprove = (submissionId: string, comment: string) => {
+  const handleApprove = async (submissionId: string, comment: string) => {
     let updatedSub: MealSubmission | undefined;
-    updateState((prev) => {
-      const submissions = prev.submissions.map((s) => {
+    updateState((prev) => ({
+      ...prev,
+      submissions: prev.submissions.map((s) => {
         if (s.id !== submissionId) return s;
         updatedSub = {
           ...s,
           status: "approved",
-          reviewerName: activeMember,
+          reviewerName: prev.account.name,
           reviewerComment: comment,
           reviewedAt: new Date().toISOString(),
         };
         return updatedSub;
-      });
-      return {
-        ...prev,
-        submissions,
-        profile: {
-          ...prev.profile,
-          streakDays: prev.profile.streakDays + 1,
-          disciplinePoints: prev.profile.disciplinePoints + 10,
-        },
-      };
-    });
-    if (updatedSub) syncSubmissionToSupabase(updatedSub);
+      }),
+    }));
+    if (updatedSub) {
+      await syncSubmissionToSupabase(updatedSub);
+      await pullLiveFeed(state.account.familyCode);
+    }
   };
 
-  const handleComment = (submissionId: string, comment: string) => {
+  const handleComment = async (submissionId: string, comment: string) => {
     let updatedSub: MealSubmission | undefined;
-    updateState((prev) => {
-      const submissions = prev.submissions.map((s) => {
+    updateState((prev) => ({
+      ...prev,
+      submissions: prev.submissions.map((s) => {
         if (s.id !== submissionId) return s;
         updatedSub = {
           ...s,
           status: "commented",
-          reviewerName: activeMember,
+          reviewerName: prev.account.name,
           reviewerComment: comment,
           reviewedAt: new Date().toISOString(),
         };
         return updatedSub;
-      });
-      return {
-        ...prev,
-        submissions,
-        profile: {
-          ...prev.profile,
-          disciplinePoints: Math.max(0, prev.profile.disciplinePoints - 5),
-        },
-      };
-    });
-    if (updatedSub) syncSubmissionToSupabase(updatedSub);
+      }),
+    }));
+    if (updatedSub) {
+      await syncSubmissionToSupabase(updatedSub);
+      await pullLiveFeed(state.account.familyCode);
+    }
   };
 
-  const handleRejectAndPunish = (
+  const handleRejectAndPunish = async (
     submissionId: string,
     comment: string,
     punishmentInput: Omit<Punishment, "id" | "assignedAt" | "status">
   ) => {
     let updatedSub: MealSubmission | undefined;
-    updateState((prev) => {
-      const submissions = prev.submissions.map((s) => {
+    updateState((prev) => ({
+      ...prev,
+      submissions: prev.submissions.map((s) => {
         if (s.id !== submissionId) return s;
         updatedSub = {
           ...s,
           status: "rejected",
-          reviewerName: activeMember,
+          reviewerName: prev.account.name,
           reviewerComment: comment,
           reviewedAt: new Date().toISOString(),
           punishment: {
@@ -241,28 +320,23 @@ export default function HomePage() {
           },
         };
         return updatedSub;
-      });
-      return {
-        ...prev,
-        submissions,
-        profile: {
-          ...prev.profile,
-          streakDays: 0,
-          disciplinePoints: Math.max(0, prev.profile.disciplinePoints - 20),
-        },
-      };
-    });
-    if (updatedSub) syncSubmissionToSupabase(updatedSub);
+      }),
+    }));
+    if (updatedSub) {
+      await syncSubmissionToSupabase(updatedSub);
+      await pullLiveFeed(state.account.familyCode);
+    }
   };
 
-  const handleSubmitPunishmentProof = (
+  const handleSubmitPunishmentProof = async (
     submissionId: string,
     photoDataUrl: string,
     note: string
   ) => {
     let updatedSub: MealSubmission | undefined;
-    updateState((prev) => {
-      const submissions = prev.submissions.map((s) => {
+    updateState((prev) => ({
+      ...prev,
+      submissions: prev.submissions.map((s) => {
         if (s.id !== submissionId || !s.punishment) return s;
         updatedSub = {
           ...s,
@@ -274,16 +348,19 @@ export default function HomePage() {
           },
         };
         return updatedSub;
-      });
-      return { ...prev, submissions };
-    });
-    if (updatedSub) syncSubmissionToSupabase(updatedSub);
+      }),
+    }));
+    if (updatedSub) {
+      await syncSubmissionToSupabase(updatedSub);
+      await pullLiveFeed(state.account.familyCode);
+    }
   };
 
-  const handleClearPunishment = (submissionId: string) => {
+  const handleClearPunishment = async (submissionId: string) => {
     let updatedSub: MealSubmission | undefined;
-    updateState((prev) => {
-      const submissions = prev.submissions.map((s) => {
+    updateState((prev) => ({
+      ...prev,
+      submissions: prev.submissions.map((s) => {
         if (s.id !== submissionId || !s.punishment) return s;
         updatedSub = {
           ...s,
@@ -294,79 +371,145 @@ export default function HomePage() {
           },
         };
         return updatedSub;
-      });
-      return {
-        ...prev,
-        submissions,
-        profile: {
-          ...prev.profile,
-          disciplinePoints: prev.profile.disciplinePoints + 15,
-        },
-      };
-    });
-    if (updatedSub) syncSubmissionToSupabase(updatedSub);
-  };
-
-  const handleLogGymSession = (payload: {
-    title: string;
-    workoutType: GymSession["workoutType"];
-    durationMinutes: number;
-    caloriesBurned: number;
-    exercises: GymExercise[];
-  }) => {
-    const newSession: GymSession = {
-      id: `gym-${Date.now()}`,
-      familyCode: state.profile.familyCode,
-      authorName: activeMember,
-      title: payload.title,
-      workoutType: payload.workoutType,
-      durationMinutes: payload.durationMinutes,
-      caloriesBurned: payload.caloriesBurned,
-      exercises: payload.exercises,
-      status: "approved",
-      createdAt: new Date().toISOString(),
-    };
-    updateState((prev) => ({
-      ...prev,
-      gymSessions: [newSession, ...prev.gymSessions],
-      profile: {
-        ...prev.profile,
-        disciplinePoints: prev.profile.disciplinePoints + 10,
-      },
+      }),
     }));
+    if (updatedSub) {
+      await syncSubmissionToSupabase(updatedSub);
+      await pullLiveFeed(state.account.familyCode);
+    }
   };
 
-  const peerList = state.profile.peers || ["You", "Brother"];
-  const otherPeer =
-    peerList.find((p) => p !== activeMember) || state.profile.brotherName;
+  if (!hydrated) {
+    return (
+      <div className="app-shell">
+        <div className="main-container empty-state">Loading Zgym...</div>
+      </div>
+    );
+  }
+
+  // Step 1: Create Account
+  if (!state.account.onboardingCompleted || editingAccount) {
+    return (
+      <div className="app-shell" style={{ paddingBottom: 24 }}>
+        <header className="topbar">
+          <div className="topbar-inner">
+            <div className="brand">
+              <div className="brand-mark">Zg</div>
+              <div className="brand-name">Zgym</div>
+            </div>
+            {state.account.onboardingCompleted && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setEditingAccount(false)}
+              >
+                Cancel
+              </button>
+            )}
+          </div>
+        </header>
+        <OnboardingAccount
+          initialName={state.account.name}
+          initialCode={joinCodeFromUrl || state.account.familyCode}
+          isJoiningFromLink={Boolean(joinCodeFromUrl)}
+          onCompleteAccount={handleCompleteAccount}
+        />
+      </div>
+    );
+  }
+
+  // Step 2: Set Calories & Goals (on initial onboarding)
+  if (!state.account.goalsCompleted) {
+    return (
+      <div className="app-shell" style={{ paddingBottom: 24 }}>
+        <header className="topbar">
+          <div className="topbar-inner">
+            <div className="brand">
+              <div className="brand-mark">Zg</div>
+              <div>
+                <div className="brand-name">Zgym</div>
+                <div className="brand-sub">
+                  {state.account.name} • {state.account.familyCode}
+                </div>
+              </div>
+            </div>
+          </div>
+        </header>
+        <main className="main-container">
+          <GoalsView
+            account={state.account}
+            availableFoodIds={state.availableFoodIds}
+            mealPlan={state.mealPlan}
+            isOnboarding={true}
+            onUpdateGoals={handleUpdateGoals}
+            onToggleIngredient={handleToggleIngredient}
+            onSaveAndContinue={handleSaveGoals}
+          />
+        </main>
+      </div>
+    );
+  }
+
+  const me = state.account.name.trim().toLowerCase();
+  const mySubmissions = state.submissions.filter(
+    (s) => s.authorName.toLowerCase() === me
+  );
+  const peerNeedsReviewCount = state.submissions.filter(
+    (s) =>
+      s.authorName.toLowerCase() !== me &&
+      (s.status === "pending" || s.punishment?.status === "proof_submitted")
+  ).length;
 
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="topbar-inner">
-          <div className="brand">
+          <button
+            type="button"
+            className="brand"
+            style={{ border: "none", background: "transparent", cursor: "pointer", textAlign: "left" }}
+            onClick={() => setEditingAccount(true)}
+            title="Edit account or family code"
+          >
             <div className="brand-mark">Zg</div>
             <div>
-              <div className="brand-name">Zgym</div>
+              <div className="brand-name">{state.account.name}</div>
               <div className="brand-sub mono">
-                {hydrated ? state.profile.dailyTargetCalories : 2100} kcal •{" "}
-                {hydrated ? state.profile.streakDays : 4} streak
+                {state.account.dailyTargetCalories} kcal • {state.account.familyCode}
               </div>
             </div>
-          </div>
+          </button>
 
-          <div className="role-switcher" aria-label="Switch active peer">
-            {peerList.map((peer, idx) => (
-              <button
-                key={peer}
-                type="button"
-                className={`role-btn ${activeMember === peer ? "active" : ""}`}
-                onClick={() => setActiveMember(peer)}
-              >
-                {idx === 0 ? <UserCheck size={14} /> : <Users size={14} />}
-                {peer}
-              </button>
-            ))}
+          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+            <button
+              type="button"
+              className={`role-btn ${activeView === "goals" ? "active" : ""}`}
+              style={{ border: "1px solid var(--border-subtle)" }}
+              onClick={() =>
+                setActiveView(activeView === "goals" ? "snap" : "goals")
+              }
+            >
+              <SlidersHorizontal size={14} /> Goals
+            </button>
+
+            <button
+              type="button"
+              className={`role-btn ${activeView === "peer" ? "active" : ""}`}
+              style={{ border: "1px solid var(--border-subtle)", position: "relative" }}
+              onClick={() =>
+                setActiveView(activeView === "peer" ? "snap" : "peer")
+              }
+            >
+              <Users size={14} /> Peer
+              {peerNeedsReviewCount > 0 && (
+                <span
+                  className="badge-count amber"
+                  style={{ marginLeft: 2, padding: "0 6px", fontSize: 11 }}
+                >
+                  {peerNeedsReviewCount}
+                </span>
+              )}
+            </button>
           </div>
         </div>
       </header>
@@ -375,92 +518,59 @@ export default function HomePage() {
         {!isSupabaseConfigured && (
           <div className="alert-banner alert-warn">
             <span>
-              <strong>Local Mode:</strong> Data saves on this phone only. Add
-              Supabase keys in Cloudflare to sync across phones.
+              <strong>Local Mode:</strong> Add Supabase keys in Vercel to sync
+              live across phones.
             </span>
           </div>
         )}
 
-        {activePunishmentsCount > 0 && activeTab !== "gym" && (
-          <div className="alert-banner alert-danger">
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <Gavel size={16} />
-              <span>
-                <strong>{activePunishmentsCount} Gym Tax Active</strong>
-              </span>
-            </div>
-            <button
-              type="button"
-              className="btn btn-danger btn-sm"
-              onClick={() => setActiveTab("gym")}
-            >
-              Clear Now
-            </button>
-          </div>
-        )}
-
-        {activeTab === "planner" && (
-          <MealPlannerTab
-            profile={state.profile}
-            availableFoodIds={state.availableFoodIds}
-            customFoods={state.customFoods}
+        {activeView === "snap" && (
+          <SnapMainView
+            account={state.account}
             mealPlan={state.mealPlan}
-            onUpdateDeficit={handleUpdateDeficit}
-            onToggleIngredient={handleToggleIngredient}
-            onGeneratePlan={handleGeneratePlan}
-            onSnapMeal={handleSnapMealFromPlan}
-          />
-        )}
-
-        {activeTab === "snap" && (
-          <SnapMealTab
-            mealPlan={state.mealPlan}
-            preselectedMeal={preselectedMeal}
-            activeMember={activeMember}
-            peerName={otherPeer}
+            mySubmissions={mySubmissions}
             onSubmitMeal={handleSubmitMeal}
+            onSubmitPunishmentProof={handleSubmitPunishmentProof}
           />
         )}
 
-        {activeTab === "review" && (
-          <FamilyReviewTab
-            activeMember={activeMember}
-            peers={peerList}
+        {activeView === "goals" && (
+          <GoalsView
+            account={state.account}
+            availableFoodIds={state.availableFoodIds}
+            mealPlan={state.mealPlan}
+            isOnboarding={false}
+            onUpdateGoals={handleUpdateGoals}
+            onToggleIngredient={handleToggleIngredient}
+            onSaveAndContinue={handleSaveGoals}
+          />
+        )}
+
+        {activeView === "peer" && (
+          <PeerView
+            account={state.account}
             submissions={state.submissions}
+            peerProfiles={state.peerProfiles}
+            lastSyncedAt={lastSyncedAt}
             onApprove={handleApprove}
             onComment={handleComment}
             onRejectAndPunish={handleRejectAndPunish}
             onClearPunishment={handleClearPunishment}
           />
         )}
-
-        {activeTab === "gym" && (
-          <GymPunishmentsTab
-            submissions={state.submissions}
-            gymSessions={state.gymSessions}
-            onSubmitPunishmentProof={handleSubmitPunishmentProof}
-            onLogGymSession={handleLogGymSession}
-          />
-        )}
       </main>
 
-      <nav className="bottom-nav" aria-label="Primary navigation">
-        <div className="bottom-nav-inner">
+      <nav className="bottom-nav" aria-label="Main navigation">
+        <div
+          className="bottom-nav-inner"
+          style={{ gridTemplateColumns: "repeat(3, 1fr)" }}
+        >
           <button
             type="button"
             className={`bottom-nav-btn ${
-              activeTab === "planner" ? "active" : ""
+              activeView === "snap" ? "active" : ""
             }`}
-            onClick={() => setActiveTab("planner")}
-          >
-            <ChefHat size={20} />
-            <span>Plan</span>
-          </button>
-
-          <button
-            type="button"
-            className={`bottom-nav-btn ${activeTab === "snap" ? "active" : ""}`}
-            onClick={() => setActiveTab("snap")}
+            onClick={() => setActiveView("snap")}
           >
             <Camera size={20} />
             <span>Snap</span>
@@ -469,27 +579,26 @@ export default function HomePage() {
           <button
             type="button"
             className={`bottom-nav-btn ${
-              activeTab === "review" ? "active" : ""
+              activeView === "peer" ? "active" : ""
             }`}
-            onClick={() => setActiveTab("review")}
+            onClick={() => setActiveView("peer")}
           >
-            <ShieldCheck size={20} />
-            <span>Peers</span>
-            {pendingReviewsCount > 0 && (
-              <span className="nav-dot amber">{pendingReviewsCount}</span>
+            <Users size={20} />
+            <span>Peer</span>
+            {peerNeedsReviewCount > 0 && (
+              <span className="nav-dot amber">{peerNeedsReviewCount}</span>
             )}
           </button>
 
           <button
             type="button"
-            className={`bottom-nav-btn ${activeTab === "gym" ? "active" : ""}`}
-            onClick={() => setActiveTab("gym")}
+            className={`bottom-nav-btn ${
+              activeView === "goals" ? "active" : ""
+            }`}
+            onClick={() => setActiveView("goals")}
           >
-            <Dumbbell size={20} />
-            <span>Gym</span>
-            {activePunishmentsCount > 0 && (
-              <span className="nav-dot danger">{activePunishmentsCount}</span>
-            )}
+            <SlidersHorizontal size={20} />
+            <span>Goals</span>
           </button>
         </div>
       </nav>
