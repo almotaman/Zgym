@@ -16,6 +16,7 @@ import {
   ZgymAppState,
   createInitialAppState,
   fetchFamilyFeedFromSupabase,
+  fetchUserProfileByAuthId,
   loadLocalAppState,
   saveLocalAppState,
   syncAccountProfileToSupabase,
@@ -35,6 +36,8 @@ export default function HomePage() {
   const [joinCodeFromUrl, setJoinCodeFromUrl] = useState("");
   const [editingAccount, setEditingAccount] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [authUserId, setAuthUserId] = useState<string | null>(null);
+  const [authEmail, setAuthEmail] = useState<string | null>(null);
   const lastDigestRef = useRef<string>("");
   const seenKeysRef = useRef<Set<string>>(new Set());
   const initialSyncDoneRef = useRef(false);
@@ -103,10 +106,72 @@ export default function HomePage() {
     });
   }, []);
 
-  // Initial hydration + URL ?join=CODE check
+  // Initial hydration + OAuth session restore + URL ?join=CODE check
   useEffect(() => {
     let active = true;
-    Promise.resolve().then(() => {
+    const supabase = getSupabaseClient();
+
+    async function restoreOAuthUser(
+      userId: string,
+      email: string | null,
+      metadataName: string
+    ) {
+      if (!active) return;
+      setAuthUserId(userId);
+      setAuthEmail(email);
+
+      const saved = await fetchUserProfileByAuthId(userId);
+      if (!active) return;
+
+      if (saved && saved.account.name) {
+        setState((prev) => {
+          const nextAccount = {
+            ...prev.account,
+            ...saved.account,
+          };
+          const nextFoodIds = saved.availableFoodIds || prev.availableFoodIds;
+          const next: ZgymAppState = {
+            ...prev,
+            account: nextAccount,
+            availableFoodIds: nextFoodIds,
+            mealPlan: generateMealPlan(
+              nextAccount.dailyTargetCalories,
+              nextFoodIds,
+              prev.customFoods
+            ),
+          };
+          saveLocalAppState(next);
+          return next;
+        });
+
+        const code = saved.account.familyCode || "ZG-2026";
+        pullLiveFeed(code, saved.account.name);
+      } else {
+        const pendingJoin =
+          window.localStorage.getItem("zgym_pending_join") || "";
+        if (pendingJoin) {
+          setJoinCodeFromUrl(pendingJoin);
+          window.localStorage.removeItem("zgym_pending_join");
+        }
+        setState((prev) => {
+          const nextName = prev.account.name || metadataName;
+          const nextCode = pendingJoin || prev.account.familyCode;
+          const next: ZgymAppState = {
+            ...prev,
+            account: {
+              ...prev.account,
+              id: `auth-${userId}`,
+              name: nextName,
+              familyCode: nextCode,
+            },
+          };
+          saveLocalAppState(next);
+          return next;
+        });
+      }
+    }
+
+    Promise.resolve().then(async () => {
       if (!active) return;
       const local = loadLocalAppState();
       const params = new URLSearchParams(window.location.search);
@@ -124,14 +189,46 @@ export default function HomePage() {
       setState(local);
       setHydrated(true);
 
+      if (supabase) {
+        const { data } = await supabase.auth.getSession();
+        const user = data.session?.user;
+        if (user) {
+          const metaName = String(
+            user.user_metadata?.full_name ||
+              user.user_metadata?.name ||
+              user.email?.split("@")[0] ||
+              ""
+          );
+          await restoreOAuthUser(user.id, user.email || null, metaName);
+          return;
+        }
+      }
+
       if (local.account.onboardingCompleted && isSupabaseConfigured) {
-        syncAccountProfileToSupabase(local.account);
+        syncAccountProfileToSupabase(local.account, local.availableFoodIds);
         pullLiveFeed(local.account.familyCode, local.account.name);
+      }
+    });
+
+    const authSub = supabase?.auth.onAuthStateChange((_event, session) => {
+      const user = session?.user;
+      if (user) {
+        const metaName = String(
+          user.user_metadata?.full_name ||
+            user.user_metadata?.name ||
+            user.email?.split("@")[0] ||
+            ""
+        );
+        restoreOAuthUser(user.id, user.email || null, metaName);
+      } else if (active) {
+        setAuthUserId(null);
+        setAuthEmail(null);
       }
     });
 
     return () => {
       active = false;
+      authSub?.data.subscription.unsubscribe();
     };
   }, [pullLiveFeed]);
 
@@ -200,7 +297,9 @@ export default function HomePage() {
     updateState((prev) => {
       updatedAccount = {
         ...prev.account,
-        id: `acc-${name.toLowerCase().replace(/[^a-z0-9]/g, "")}-${cleanCode}`,
+        id: authUserId
+          ? `auth-${authUserId}`
+          : `acc-${name.toLowerCase().replace(/[^a-z0-9]/g, "")}-${cleanCode}`,
         name,
         familyCode: cleanCode,
         onboardingCompleted: true,
@@ -209,8 +308,25 @@ export default function HomePage() {
     });
 
     setEditingAccount(false);
-    await syncAccountProfileToSupabase(updatedAccount);
-    await pullLiveFeed(cleanCode);
+    await syncAccountProfileToSupabase(
+      updatedAccount,
+      state.availableFoodIds,
+      authUserId || undefined
+    );
+    await pullLiveFeed(cleanCode, name);
+  };
+
+  const handleSignOut = async () => {
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      await supabase.auth.signOut();
+    }
+    const fresh = createInitialAppState();
+    saveLocalAppState(fresh);
+    setState(fresh);
+    setAuthUserId(null);
+    setAuthEmail(null);
+    setEditingAccount(false);
   };
 
   const handleUpdateGoals = (maintenance: number, deficit: number) => {
@@ -259,7 +375,11 @@ export default function HomePage() {
       return { ...prev, account: savedAccount };
     });
     setActiveView("snap");
-    await syncAccountProfileToSupabase(savedAccount);
+    await syncAccountProfileToSupabase(
+      savedAccount,
+      state.availableFoodIds,
+      authUserId || undefined
+    );
     await pullLiveFeed(savedAccount.familyCode, savedAccount.name);
   };
 
@@ -495,7 +615,9 @@ export default function HomePage() {
           initialName={state.account.name}
           initialCode={joinCodeFromUrl || state.account.familyCode}
           isJoiningFromLink={Boolean(joinCodeFromUrl)}
+          authEmail={authEmail}
           onCompleteAccount={handleCompleteAccount}
+          onSignOut={handleSignOut}
         />
       </div>
     );

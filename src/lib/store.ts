@@ -160,16 +160,23 @@ export async function syncSubmissionToSupabase(
 }
 
 export async function syncAccountProfileToSupabase(
-  account: UserAccount
+  account: UserAccount,
+  availableFoodIds: string[] = DEFAULT_PANTRY_IDS,
+  authUserId?: string
 ): Promise<boolean> {
   if (!isSupabaseConfigured || !account.name.trim()) return false;
   const slug = account.name
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-");
+  const code = account.familyCode.trim().toUpperCase();
+  const rowId = authUserId
+    ? `auth-profile-${authUserId}`
+    : `profile-${code}-${slug}`;
+
   const profileRow: MealSubmission = {
-    id: `profile-${account.familyCode.trim().toUpperCase()}-${slug}`,
-    familyCode: account.familyCode.trim().toUpperCase(),
+    id: rowId,
+    familyCode: code,
     authorName: account.name.trim(),
     slot: PROFILE_SLOT,
     expectedTag: `Goal: ${account.dailyTargetCalories} kcal`,
@@ -179,12 +186,66 @@ export async function syncAccountProfileToSupabase(
       maintenanceCalories: account.maintenanceCalories,
       deficitCalories: account.deficitCalories,
       dailyTargetCalories: account.dailyTargetCalories,
+      availableFoodIds,
+      goalsCompleted: account.goalsCompleted,
     }),
     status: "approved",
     createdAt: new Date().toISOString(),
   };
 
   return syncSubmissionToSupabase(profileRow);
+}
+
+export async function fetchUserProfileByAuthId(authUserId: string): Promise<{
+  account: Partial<UserAccount>;
+  availableFoodIds?: string[];
+} | null> {
+  if (!isSupabaseConfigured || !authUserId) return null;
+  const supabase = getSupabaseClient();
+  if (!supabase) return null;
+
+  const { data, error } = await supabase
+    .from("meal_submissions")
+    .select("*")
+    .eq("id", `auth-profile-${authUserId}`)
+    .maybeSingle();
+
+  if (error || !data) return null;
+
+  let maintenance = 2500;
+  let deficit = 500;
+  let dailyTarget = Number(data.expected_calories) || 2000;
+  let availableFoodIds: string[] | undefined;
+  let goalsCompleted = true;
+
+  try {
+    const parsed = JSON.parse(String(data.notes || "{}"));
+    if (parsed.maintenanceCalories) maintenance = parsed.maintenanceCalories;
+    if (parsed.deficitCalories) deficit = parsed.deficitCalories;
+    if (parsed.dailyTargetCalories) dailyTarget = parsed.dailyTargetCalories;
+    if (Array.isArray(parsed.availableFoodIds)) {
+      availableFoodIds = parsed.availableFoodIds;
+    }
+    if (typeof parsed.goalsCompleted === "boolean") {
+      goalsCompleted = parsed.goalsCompleted;
+    }
+  } catch {
+    // ignore JSON parse issues
+  }
+
+  return {
+    account: {
+      id: `auth-${authUserId}`,
+      name: String(data.author_name || ""),
+      familyCode: String(data.family_code || "ZG-2026"),
+      maintenanceCalories: maintenance,
+      deficitCalories: deficit,
+      dailyTargetCalories: dailyTarget,
+      onboardingCompleted: true,
+      goalsCompleted,
+    },
+    availableFoodIds,
+  };
 }
 
 function hashEndpoint(endpoint: string): string {
